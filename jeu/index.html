@@ -25,10 +25,10 @@ canvas{position:fixed;left:0;top:0;width:100%;height:100%;display:block}
 'use strict';
 var cv = document.getElementById('c'), ctx = cv.getContext('2d');
 var W = 0, H = 0, DPR = 1;
-var CAP = 4, LEVELS = 100, VERSION = '1.4';
+var CAP = 4, LEVELS = 100, VERSION = '1.6';
 var AUTHOR = 'José';
 var COLORS = ['#FF4D6D', '#4DA3FF', '#FFD93D', '#4CD964', '#B07CFF', '#FF9F43',
-  '#2EE6D6', '#FF7AC6', '#9AA5B1', '#8B5A2B', '#B8F23D', '#E8E8FF'];
+  '#2EE6D6', '#FF7AC6', '#9AA5B1', '#8B5A2B', '#B8F23D', '#E8E8FF', '#C2185B', '#1B7F3A'];
 var NAMES = ['Étoile dorée', 'Bonhomme de neige', 'Sapin scintillant', "Cloche d'argent", 'Cane en sucre',
   "Pain d'épices", 'Chaussette magique', 'Renne au nez rouge', 'Cadeau géant', 'Père Noël'];
 var BULBS = ['#FF4D6D', '#FFD93D', '#4CD964', '#4DA3FF', '#B07CFF'];
@@ -105,6 +105,8 @@ function ornament(col, pattern) {
 }
 var orn = [];
 for (var oi = 0; oi < COLORS.length; oi++) orn.push(ornament(COLORS[oi], oi % 4));
+var mystery = ornament('#56627E', 0);
+(function () { var g = mystery.getContext('2d'); g.fillStyle = '#fff'; g.font = 'bold ' + Math.round(BR * 1.3) + 'px sans-serif'; g.textAlign = 'center'; g.fillText('?', BCX, BCY + BR * .45); })();
 
 // ---------------------------------------------------------------- objets
 function star(g, cx, cy, r, fill, edge) {
@@ -381,14 +383,19 @@ function scene(th, w, h) {
 
 // ---------------------------------------------------------------- jeu
 var state = 'menu';          // menu | play | won | coll
-var level = 1, maxLevel = 1, moves = 0, sound = true, extraUsed = false;
+var level = 1, maxLevel = 1, moves = 0, extraUsed = false;
+var musicTheme = 1, sfxTheme = 1, elapsed = 0, lastTime = 0, newRecord = false, recPage = 0, recs = {};
 var gifts = 0, giftStage = 0, introUntil = 0;
 try {
   maxLevel = +localStorage.getItem('ct_level') || 1;
   gifts = +localStorage.getItem('ct_gifts') || 0;
-  sound = localStorage.getItem('ct_sound') !== '0';
+  var sv = localStorage.getItem('ct_sfx');
+  sfxTheme = sv !== null ? +sv : (localStorage.getItem('ct_sound') === '0' ? 0 : 1);
+  var mv = localStorage.getItem('ct_music'); musicTheme = mv !== null ? +mv : 1;
+  recs = JSON.parse(localStorage.getItem('ct_rec') || '{}') || {};
 } catch (e) { }
 function save(k, v) { try { localStorage.setItem(k, v); } catch (e) { } }
+var hid = [], hiddenMode = false, timed = false, timeLeft = 0, par = 3, modeName = '';
 var n = 0, tubes = [], cnt = [], tx = [], ty = [], tw = 0, th = 0, bd = 0, pad = 0, selected = -1;
 var history = [], flies = [], confetti = [];
 var bg = null, bgTheme = -1, bgKey = '';
@@ -397,24 +404,135 @@ var B = {};  // boutons
 
 function countGifts() { var c = 0, v = gifts; while (v) { c += v & 1; v >>= 1; } return c; }
 
-function startLevel(lv) {
-  level = lv;
-  var colors = Math.min(12, 3 + Math.floor((lv - 1) * 9 / (LEVELS - 1)) + (lv % 10 === 0 ? 1 : 0));
-  n = colors + 2; tubes = []; cnt = [];
-  for (var i = 0; i < n; i++) { tubes.push([0, 0, 0, 0]); cnt.push(0); }
-  var rnd = mulberry(lv * 7919 + 13), pool = [], j;
+var MODE_NAMES = ['Classique', 'Tubes longs', 'Boules cachées', 'Contre la montre', 'Tubes courts',
+  'Arc-en-ciel', 'Zèbre', 'Un seul tube vide', 'Cachées + chrono', 'Défi du Père Noël'];
+
+function deal(colors, empties, arrange, rnd) {
+  var total = colors + empties, t = [], i, j, k;
+  for (i = 0; i < total; i++) { var row = []; for (j = 0; j < CAP; j++) row.push(-1); t.push(row); }
+  if (arrange === 2 && CAP % 2 === 0 && colors % 2 === 0) {
+    for (k = 0; k < colors; k += 2) for (j = 0; j < CAP; j++) {
+      t[k][j] = (j % 2 === 0) ? k : k + 1;
+      t[k + 1][j] = (j % 2 === 0) ? k + 1 : k;
+    }
+    return t;
+  }
+  if (arrange === 2) arrange = 0;
+  if (arrange === 1) {
+    var sh = []; for (i = 0; i < colors; i++) sh.push(i);
+    for (i = colors - 1; i > 0; i--) { j = Math.floor(rnd() * (i + 1)); var x = sh[i]; sh[i] = sh[j]; sh[j] = x; }
+    for (k = 0; k < colors; k++) for (j = 0; j < CAP; j++) t[k][j] = sh[(k + j) % colors];
+    return t;
+  }
+  var pool = [];
   for (i = 0; i < colors * CAP; i++) pool.push(Math.floor(i / CAP));
   for (var attempt = 0; attempt < 300; attempt++) {
-    for (i = pool.length - 1; i > 0; i--) { j = Math.floor(rnd() * (i + 1)); var tmp = pool[i]; pool[i] = pool[j]; pool[j] = tmp; }
+    for (i = pool.length - 1; i > 0; i--) { j = Math.floor(rnd() * (i + 1)); var y = pool[i]; pool[i] = pool[j]; pool[j] = y; }
     var complete = false;
-    for (var t = 0; t < colors && !complete; t++) {
+    for (k = 0; k < colors && !complete; k++) {
       complete = true;
-      for (var k = 1; k < CAP; k++) if (pool[t * CAP + k] !== pool[t * CAP]) { complete = false; break; }
+      for (var q = 1; q < CAP; q++) if (pool[k * CAP + q] !== pool[k * CAP]) { complete = false; break; }
     }
     if (!complete) break;
   }
-  for (t = 0; t < colors; t++) { for (k = 0; k < CAP; k++) tubes[t][k] = pool[t * CAP + k]; cnt[t] = CAP; }
-  selected = -1; moves = 0; extraUsed = false; history = []; flies = []; confetti = [];
+  for (k = 0; k < colors; k++) for (j = 0; j < CAP; j++) t[k][j] = pool[k * CAP + j];
+  return t;
+}
+
+var solverNodes = 0, solverSeen = null;
+function solvable(start, budget) {
+  var t = [], c = [], i, j;
+  for (i = 0; i < start.length; i++) {
+    t.push(start[i].slice()); var m = 0;
+    for (j = 0; j < CAP; j++) if (start[i][j] >= 0) m++;
+    c.push(m);
+  }
+  solverNodes = budget; solverSeen = {};
+  return dfs(t, c);
+}
+function dfs(t, c) {
+  var nn = t.length, done = true, i, k;
+  for (i = 0; i < nn && done; i++) {
+    if (c[i] === 0) continue;
+    if (c[i] !== CAP) { done = false; break; }
+    for (k = 1; k < CAP; k++) if (t[i][k] !== t[i][0]) { done = false; break; }
+  }
+  if (done) return true;
+  if (--solverNodes <= 0) return false;
+  var keys = [];
+  for (i = 0; i < nn; i++) keys.push(t[i].slice(0, c[i]).join(','));
+  keys.sort();
+  var key = keys.join('|');
+  if (solverSeen[key]) return false;
+  solverSeen[key] = 1;
+  for (var pass = 0; pass < 2; pass++) {
+    for (var a = 0; a < nn; a++) {
+      if (c[a] === 0) continue;
+      var uniform = true;
+      for (k = 1; k < c[a]; k++) if (t[a][k] !== t[a][0]) { uniform = false; break; }
+      var col = t[a][c[a] - 1];
+      for (var b = 0; b < nn; b++) {
+        if (a === b || c[b] >= CAP) continue;
+        var same = c[b] > 0 && t[b][c[b] - 1] === col;
+        if (pass === 0 && !same) continue;
+        if (pass === 1 && c[b] !== 0) continue;
+        if (c[b] === 0 && uniform) continue;
+        t[b][c[b]++] = col; c[a]--;
+        var ok = dfs(t, c);
+        c[a]++; c[b]--; t[a][c[a] - 1] = col;
+        if (ok) return true;
+        if (solverNodes <= 0) return false;
+      }
+    }
+  }
+  return false;
+}
+
+function startLevel(lv) {
+  level = lv;
+  var tier = Math.floor((lv - 1) / 10), m = (lv - 1) % 10;
+  var base = Math.min(14, 3 + Math.floor((lv - 1) * 11 / (LEVELS - 1)));
+  var mode = m;
+  if (m === 0 && tier % 2 === 1) mode = 7;
+  if (m === 2 && tier < 1) mode = 0;
+  if (m === 3 && tier < 1) mode = 6;
+  if (m === 7 && tier < 2) mode = 1;
+  if (m === 8 && tier < 3) mode = 7;
+  if (m === 9 && tier < 2) mode = 0;
+  var colors = base, empties = 2, arrange = 0;
+  CAP = 4; hiddenMode = false; timed = false;
+  switch (mode) {
+    case 1: CAP = 5; colors = Math.max(3, base - 1); break;
+    case 2: hiddenMode = true; break;
+    case 3: timed = true; break;
+    case 4: CAP = 3; colors = Math.min(14, base + 3); break;
+    case 5: arrange = 1; break;
+    case 6: arrange = 2; break;
+    case 7: empties = 1; break;
+    case 8: hiddenMode = true; timed = true; break;
+    case 9: CAP = 6; colors = Math.max(4, Math.min(8, base - 3)); timed = true; hiddenMode = tier >= 4; break;
+  }
+  if (arrange === 1 && colors < CAP) arrange = 0;
+  if (m === 9 && tier < 2) colors = Math.min(14, base + 1);
+  modeName = MODE_NAMES[mode];
+  par = Math.max(1, Math.floor(colors * CAP * 3 / 4));
+  timeLeft = timed ? Math.floor(colors * CAP * (hiddenMode ? 3.4 : 2.6) + 30) : 0;
+
+  var rnd = mulberry(lv * 7919 + 13), best = null;
+  for (var attempt = 0; attempt < 40; attempt++) {
+    var d = deal(colors, empties, arrange, rnd);
+    if (solvable(d, 25000)) { best = d; break; }
+    if (attempt === 39) best = deal(colors, empties + 1, arrange, rnd);
+  }
+  n = best.length; tubes = []; cnt = []; hid = [];
+  var t, j, k;
+  for (t = 0; t < n; t++) {
+    var row = [], h = [], c = 0;
+    for (k = 0; k < CAP; k++) { var v = best[t][k]; if (v >= 0) c++; row.push(v >= 0 ? v : 0); h.push(false); }
+    if (hiddenMode) for (k = 0; k < c - 1; k++) h[k] = true;
+    tubes.push(row); cnt.push(c); hid.push(h);
+  }
+  selected = -1; moves = 0; elapsed = 0; newRecord = false; extraUsed = false; history = []; flies = []; confetti = [];
   state = 'play'; layout();
   var now = performance.now();
   for (t = 0; t < n; t++) for (j = 0; j < cnt[t]; j++)
@@ -423,7 +541,7 @@ function startLevel(lv) {
 }
 function addExtraTube() {
   if (extraUsed || state !== 'play') return;
-  extraUsed = true; tubes.push([0, 0, 0, 0]); cnt.push(0); n++; selected = -1; layout();
+  extraUsed = true; var er = [], eh = []; for (var q = 0; q < CAP; q++) { er.push(0); eh.push(false); } tubes.push(er); hid.push(eh); cnt.push(0); n++; selected = -1; layout();
 }
 function solved() {
   for (var t = 0; t < n; t++) {
@@ -441,13 +559,18 @@ function resize() {
   W = window.innerWidth; H = window.innerHeight;
   cv.width = Math.round(W * DPR); cv.height = Math.round(H * DPR);
   var bw = W * .26, bh = H * .07, y = H * .90;
-  B.play = rect(W / 2 - W * .3, H * .575, W * .6, H * .08);
-  B.coll = rect(W / 2 - W * .3, H * .685, W * .6, H * .07);
-  B.sound = rect(W / 2 - W * .22, H * .785, W * .44, H * .06);
+  B.play = rect(W / 2 - W * .3, H * .535, W * .6, H * .075);
+  B.coll = rect(W / 2 - W * .3, H * .625, W * .6, H * .065);
+  B.rec = rect(W / 2 - W * .3, H * .705, W * .6, H * .065);
+  B.set = rect(W / 2 - W * .3, H * .785, W * .6, H * .065);
+  B.music = rect(W * .1, H * .27, W * .8, H * .075); B.sfx = rect(W * .1, H * .40, W * .8, H * .075);
+  B.reset = rect(W * .1, H * .60, W * .8, H * .075);
+  B.prev = rect(W * .08, H * .875, W * .38, H * .065); B.pg = rect(W * .54, H * .875, W * .38, H * .065);
   B.back = rect(W * .04, H * .062, H * .058, H * .058);
   B.undo = rect(W * .06, y, bw, bh); B.restart = rect(W * .37, y, bw, bh); B.extra = rect(W * .68, y, bw, bh);
   var cardTop = H * .45 - W * .5;
   B.next = rect(W * .18, cardTop + W * .74, W * .64, W * .16);
+  B.yes = rect(W * .18, cardTop + W * .50, W * .64, W * .16); B.no = rect(W * .18, cardTop + W * .72, W * .64, W * .16);
   bg = null; layout();
 }
 function layout() {
@@ -470,24 +593,132 @@ function slotY(t, j) {
   return ty[t] + th - pad - (j + .5) * bd;
 }
 
-// ---- son
-var AC = null;
-function beep(kind) {
-  if (!sound) return;
+// ---- son : musiques et bruitages de Noël synthétisés
+var MUSIC_NAMES = ['Aucune', 'Vive le vent', 'Douce nuit', 'Joie du monde', 'Boîte à musique'];
+var SFX_NAMES = ['Aucun', 'Clochettes', 'Carillon', 'Classique'];
+var JINGLE = 'E4/1 E4/1 E4/2 E4/1 E4/1 E4/2 E4/1 G4/1 C4/1.5 D4/.5 E4/4 F4/1 F4/1 F4/1.5 F4/.5 F4/1 E4/1 E4/1 E4/.5 E4/.5 E4/1 D4/1 D4/1 E4/1 D4/2 G4/2 ' +
+  'E4/1 E4/1 E4/2 E4/1 E4/1 E4/2 E4/1 G4/1 C4/1.5 D4/.5 E4/4 F4/1 F4/1 F4/1.5 F4/.5 F4/1 E4/1 E4/1 E4/.5 E4/.5 G4/1 G4/1 F4/1 D4/1 C4/4 R/2';
+var SILENT = 'G4/3 A4/1 G4/2 E4/6 G4/3 A4/1 G4/2 E4/6 D5/4 D5/2 B4/6 C5/4 C5/2 G4/6 ' +
+  'A4/4 A4/2 C5/3 B4/1 A4/2 G4/3 A4/1 G4/2 E4/6 A4/4 A4/2 C5/3 B4/1 A4/2 G4/3 A4/1 G4/2 E4/6 ' +
+  'D5/4 D5/2 F5/3 D5/1 B4/2 C5/6 E5/6 C5/3 G4/3 E4/3 G4/2 F4/2 D4/2 C4/9 R/3';
+var JOY = 'C5/1.5 B4/.5 A4/2 G4/1.5 F4/.5 E4/2 D4/1 C4/2 G4/1 A4/2 A4/1 B4/2 B4/1 C5/3 C5/1 ' +
+  'C5/1 B4/1 A4/1 G4/1.5 G4/.5 F4/1 E4/1 C5/1 C5/1 B4/1 A4/1 G4/1.5 G4/.5 F4/1 E4/1 ' +
+  'E4/1 E4/1 E4/1 E4/.5 F4/.5 G4/2 F4/.5 E4/.5 D4/1 D4/1 D4/1 D4/.5 E4/.5 F4/2 ' +
+  'E4/.5 D4/.5 C4/1 C5/1 A4/1.5 G4/.5 F4/1.5 E4/.5 D4/1 C4/3 R/1';
+var SFXDEF = [null,
+  [[[1568, 0, .2]], [[1046, 0, .15], [1318, .1, .2]], [[1318, 0, .1], [1976, .07, .2]],
+   [[1046, 0, .3], [1318, .12, .3], [1568, .24, .3], [2093, .36, .6], [2637, .5, .7]], [[784, 0, .3], [659, .2, .3], [523, .4, .6]]],
+  [[[988, 0, .15]], [[523, 0, .2], [784, .12, .25]], [[1175, 0, .12], [1568, .06, .2]],
+   [[784, 0, .2], [988, .1, .2], [1175, .2, .2], [1568, .3, .5], [1976, .45, .6]], [[587, 0, .3], [494, .2, .3], [392, .4, .6]]],
+  [[[660, 0, .06]], [[880, 0, .1]], [[760, 0, .08]], [[880, 0, .12], [1046, .12, .12], [1318, .24, .3]], [[220, 0, .4]]]];
+var AC = null, musicGain = null, musicTimer = null, musicSeq = null, musicLen = 0, musicIdx = 0, musicLoopStart = 0;
+function ac() {
   try {
     AC = AC || new (window.AudioContext || window.webkitAudioContext)();
-    var o = AC.createOscillator(), g = AC.createGain(), f = [660, 880, 760, 1040][kind] || 700;
-    o.type = 'sine'; o.frequency.value = f; g.gain.value = .06;
-    o.connect(g); g.connect(AC.destination); o.start();
-    g.gain.exponentialRampToValueAtTime(.0001, AC.currentTime + (kind === 3 ? .35 : .09));
-    o.stop(AC.currentTime + (kind === 3 ? .36 : .1));
-  } catch (e) { }
+    if (AC.state === 'suspended') AC.resume();
+  } catch (e) { AC = null; }
+  return AC;
+}
+var NOTE_BASE = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+function midiFreq(name) {
+  var m = NOTE_BASE[name[0]], i = 1;
+  if (name[i] === '#') { m++; i++; }
+  m += 12 * (+name[i] + 1);
+  return 440 * Math.pow(2, (m - 69) / 12);
+}
+// timbre : 0 clochette douce, 1 boîte à musique, 2 cloche brillante, 3 carré
+function playNote(dest, f, t0, dur, amp, timbre) {
+  var parts, amps, len, type = 'sine', i;
+  if (timbre === 1) { parts = [1, 3, 4]; amps = [1, .22, .1]; len = .9; }
+  else if (timbre === 2) { parts = [1, 2.76, 5.4, 8.9]; amps = [1, .5, .25, .12]; len = 1.1; }
+  else if (timbre === 3) { parts = [1]; amps = [.5]; len = dur; type = 'square'; }
+  else { parts = [1, 2, 3]; amps = [1, .3, .1]; len = Math.max(dur + .4, 1); }
+  for (i = 0; i < parts.length; i++) {
+    var o = AC.createOscillator(), g = AC.createGain();
+    o.type = type; o.frequency.value = f * parts[i];
+    var a = amps[i] * amp;
+    g.gain.setValueAtTime(0.0001, t0);
+    g.gain.linearRampToValueAtTime(a, t0 + .006);
+    if (timbre === 3) g.gain.linearRampToValueAtTime(0.0001, t0 + len);
+    else if (timbre === 0) { g.gain.exponentialRampToValueAtTime(a * .35, t0 + Math.min(dur, .6)); g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur + .4); }
+    else g.gain.exponentialRampToValueAtTime(0.0001, t0 + len);
+    o.connect(g); g.connect(dest); o.start(t0); o.stop(t0 + len + .05);
+  }
+}
+function beep(kind) {
+  if (!sfxTheme || kind > 4) return;
+  if (!ac()) return;
+  var def = SFXDEF[sfxTheme][kind], now = AC.currentTime + .01, timbre = sfxTheme === 1 ? 2 : (sfxTheme === 2 ? 1 : 3);
+  var amp = sfxTheme === 3 ? .07 : (sfxTheme === 2 ? .16 : .1);
+  for (var i = 0; i < def.length; i++) playNote(AC.destination, def[i][0], now + def[i][1], def[i][2], amp, timbre);
+}
+function buildMusic(theme) {
+  var seq = [], t = 0, i, j;
+  if (theme === 4) {
+    var chords = [[60, 64, 67, 72], [57, 60, 64, 69], [53, 57, 60, 65], [55, 59, 62, 67]], pat = [0, 1, 2, 3, 2, 1, 2, 1];
+    for (var rep = 0; rep < 3; rep++) for (i = 0; i < 4; i++) for (j = 0; j < 8; j++) {
+      seq.push({ f: 440 * Math.pow(2, (chords[i][pat[j]] + 12 - 69) / 12), t: t, d: .5, a: .30, k: 1 });
+      if (j === 0) seq.push({ f: 440 * Math.pow(2, (chords[i][0] - 12 - 69) / 12), t: t, d: 1.4, a: .22, k: 1 });
+      t += .27;
+    }
+  } else {
+    var src = theme === 1 ? JINGLE : (theme === 2 ? SILENT : JOY), beat = theme === 1 ? .36 : (theme === 2 ? .30 : .42);
+    var toks = src.split(' ');
+    for (i = 0; i < toks.length; i++) {
+      var p = toks[i].split('/'), d = parseFloat(p[1]) * beat;
+      if (p[0] !== 'R') { var f = midiFreq(p[0]); seq.push({ f: f, t: t, d: d, a: .32, k: 0 }); seq.push({ f: f * 2, t: t, d: d * .8, a: .07, k: 0 }); }
+      t += d;
+    }
+  }
+  musicSeq = seq; musicLen = t + .4;
+}
+function stopMusic() {
+  if (musicTimer) { clearInterval(musicTimer); musicTimer = null; }
+  if (musicGain) { try { musicGain.gain.value = 0; musicGain.disconnect(); } catch (e) { } musicGain = null; }
+}
+function startMusic() {
+  stopMusic();
+  if (!musicTheme || !ac()) return;
+  buildMusic(musicTheme);
+  musicGain = AC.createGain(); musicGain.gain.value = .5; musicGain.connect(AC.destination);
+  musicIdx = 0; musicLoopStart = AC.currentTime + .15;
+  var g = musicGain;
+  musicTimer = setInterval(function () {
+    if (g !== musicGain || !AC) return;
+    var now = AC.currentTime;
+    while (true) {
+      if (musicIdx >= musicSeq.length) {
+        if (now + 1.2 > musicLoopStart + musicLen) { musicLoopStart += musicLen; musicIdx = 0; } else break;
+      }
+      var n0 = musicSeq[musicIdx], when = musicLoopStart + n0.t;
+      if (when > now + 1.2) break;
+      if (when >= now - .05) playNote(musicGain, n0.f, Math.max(when, now), n0.d, n0.a * .5, n0.k);
+      musicIdx++;
+    }
+  }, 250);
+}
+var audioStarted = false;
+function ensureAudio() { if (!audioStarted) { audioStarted = true; startMusic(); } }
+document.addEventListener('visibilitychange', function () {
+  if (!AC) return;
+  if (document.hidden) AC.suspend(); else AC.resume();
+});
+
+// ---- records
+function fmtTime(sec) { var v = Math.max(0, Math.round(sec)); return Math.floor(v / 60) + ':' + (v % 60 < 10 ? '0' : '') + (v % 60); }
+function saveRecord() {
+  lastTime = elapsed;
+  var ms = Math.max(1, Math.floor(elapsed * 1000)), stars = moves <= par ? 3 : (moves <= Math.floor(par * 1.7) ? 2 : 1);
+  var o = recs[level] || [0, 0, 0];
+  newRecord = o[0] > 0 && ms < o[0];
+  recs[level] = [o[0] === 0 || ms < o[0] ? ms : o[0], o[1] === 0 || moves < o[1] ? moves : o[1], Math.max(o[2], stars)];
+  save('ct_rec', JSON.stringify(recs));
 }
 
 function burst() {
   for (var i = 0; i < 120; i++) {
     var a = Math.random() * 6.2832, s = (300 + Math.random() * 700) * (W / 1080) * 1.6;
-    confetti.push({ x: W / 2, y: H * .45, vx: Math.cos(a) * s, vy: Math.sin(a) * s - 300 * (W / 1080) * 1.6, life: 1.6 + Math.random(), color: COLORS[Math.floor(Math.random() * 12)] });
+    confetti.push({ x: W / 2, y: H * .45, vx: Math.cos(a) * s, vy: Math.sin(a) * s - 300 * (W / 1080) * 1.6, life: 1.6 + Math.random(), color: COLORS[Math.floor(Math.random() * COLORS.length)] });
   }
 }
 function canMove(f, t) {
@@ -497,7 +728,7 @@ function canMove(f, t) {
 function doMove(f, t, record) {
   var now = performance.now(), fi = cnt[f] - 1, col = tubes[f][fi];
   var fl = { color: col, x0: slotX(f), y0: slotY(f, fi), dur: 260, arc: true, start: now };
-  cnt[f]--; tubes[t][cnt[t]] = col; fl.tube = t; fl.idx = cnt[t]; cnt[t]++; flies.push(fl);
+  cnt[f]--; if (cnt[f] > 0) hid[f][cnt[f] - 1] = false; tubes[t][cnt[t]] = col; hid[t][cnt[t]] = false; fl.tube = t; fl.idx = cnt[t]; cnt[t]++; flies.push(fl);
   selected = -1;
   if (record) { history.push([f, t]); moves++; }
 }
@@ -508,13 +739,37 @@ function undo() {
 
 function tap(x, y) {
   var i;
+  ensureAudio();
   if (state === 'menu') {
     if (hit(B.play, x, y)) { startLevel(maxLevel > LEVELS ? 1 + Math.floor(Math.random() * LEVELS) : maxLevel); beep(1); }
     else if (hit(B.coll, x, y)) { state = 'coll'; beep(0); }
-    else if (hit(B.sound, x, y)) { sound = !sound; save('ct_sound', sound ? '1' : '0'); }
+    else if (hit(B.rec, x, y)) { recPage = Math.max(0, Math.min(9, (Math.min(maxLevel, LEVELS) - 1) / 10 | 0)); state = 'rec'; beep(0); }
+    else if (hit(B.set, x, y)) { state = 'set'; beep(0); }
+    return;
+  }
+  if (state === 'set') {
+    if (hit(B.back, x, y)) state = 'menu';
+    else if (hit(B.music, x, y)) { musicTheme = (musicTheme + 1) % MUSIC_NAMES.length; save('ct_music', musicTheme); audioStarted = true; startMusic(); }
+    else if (hit(B.sfx, x, y)) { sfxTheme = (sfxTheme + 1) % SFX_NAMES.length; save('ct_sfx', sfxTheme); beep(2); }
+    else if (hit(B.reset, x, y)) state = 'conf';
+    return;
+  }
+  if (state === 'conf') {
+    if (hit(B.yes, x, y)) { maxLevel = 1; save('ct_level', 1); state = 'menu'; beep(1); }
+    else if (hit(B.no, x, y) || hit(B.back, x, y)) state = 'set';
+    return;
+  }
+  if (state === 'rec') {
+    if (hit(B.back, x, y)) state = 'menu';
+    else if (hit(B.prev, x, y) && recPage > 0) { recPage--; beep(0); }
+    else if (hit(B.pg, x, y) && recPage < 9) { recPage++; beep(0); }
     return;
   }
   if (state === 'coll') { if (hit(B.back, x, y)) state = 'menu'; return; }
+  if (state === 'lost') {
+    if (hit(B.next, x, y)) { startLevel(level); beep(1); } else if (hit(B.back, x, y)) state = 'menu';
+    return;
+  }
   if (state === 'won') {
     if (hit(B.next, x, y)) {
       if (giftStage === 1) { gifts |= 1 << (level / 10 - 1); save('ct_gifts', gifts); giftStage = 2; burst(); beep(3); }
@@ -566,7 +821,7 @@ function tubePath(l, t, r, b, rd) {
 }
 function ball(x, y, r, ci) {
   var k = r / BR;
-  ctx.drawImage(orn[ci % 12], x - BCX * k, y - BCY * k, BW * k, BH * k);
+  ctx.drawImage(orn[ci % orn.length], x - BCX * k, y - BCY * k, BW * k, BH * k);
 }
 function tubeDone(i) {
   if (cnt[i] !== CAP) return false;
@@ -580,7 +835,11 @@ function drawTube(i) {
   tubePath(l, t, r, b, rd);
   ctx.fillStyle = lin(ctx, l, 0, r, 0, [[0, 'rgba(255,255,255,.25)'], [.5, 'rgba(255,255,255,.08)'], [1, 'rgba(255,255,255,.16)']]); ctx.fill();
   if (tubeDone(i)) { ctx.lineWidth = tw * .12; ctx.strokeStyle = 'rgba(255,217,61,.33)'; ctx.stroke(); }
-  for (var j = 0; j < cnt[i]; j++) { if (isFlying(i, j)) continue; ball(slotX(i), slotY(i, j), bd * .40, tubes[i][j]); }
+  for (var j = 0; j < cnt[i]; j++) {
+    if (isFlying(i, j)) continue;
+    if (hid[i][j]) { var kk = bd * .40 / BR; ctx.drawImage(mystery, slotX(i) - BCX * kk, slotY(i, j) - BCY * kk, BW * kk, BH * kk); }
+    else ball(slotX(i), slotY(i, j), bd * .40, tubes[i][j]);
+  }
   ctx.fillStyle = 'rgba(255,255,255,.2)'; rrect(ctx, l + tw * .14, t + tw * .25, tw * .12, b - rd * .9 - t - tw * .25, tw * .06); ctx.fill();
   tubePath(l, t, r, b, rd);
   ctx.lineWidth = Math.max(2, tw * .06);
@@ -598,7 +857,7 @@ function drawFlies(now) {
   }
 }
 function drawBackground() {
-  var th = state === 'menu' ? 0 : (state === 'coll' ? 1 : (level - 1) % 10);
+  var th = state === 'menu' ? 0 : ((state === 'coll' || state === 'set' || state === 'rec' || state === 'conf') ? 1 : (level - 1) % 10);
   var key = W + 'x' + H + 'x' + DPR;
   if (!bg || bgTheme !== th || bgKey !== key) { bg = scene(th, W, H); bgTheme = th; bgKey = key; }
   ctx.drawImage(bg, 0, 0, W, H);
@@ -611,7 +870,12 @@ function drawBackground() {
 }
 function drawHud() {
   text('Niveau ' + level + ' / ' + LEVELS, W / 2, H * .100, H * .034, '#fff', true);
-  text('Coups : ' + moves, W / 2, H * .134, H * .022, 'rgba(255,255,255,.8)', true);
+  var info = 'Coups : ' + moves;
+  if (timed) { var sec = Math.ceil(timeLeft); info += '   Temps ' + Math.floor(sec / 60) + ':' + (sec % 60 < 10 ? '0' : '') + (sec % 60); }
+  text(info, W / 2, H * .134, H * .022, 'rgba(255,255,255,.8)', true);
+  font(H * .019, true); var mw = ctx.measureText(modeName).width + H * .03;
+  ctx.fillStyle = 'rgba(0,0,0,.45)'; rrect(ctx, W / 2 - mw / 2, H * .1445, mw, H * .0305, H * .015); ctx.fill();
+  text(modeName, W / 2, H * .160, H * .019, (timed && timeLeft < 15) ? '#FF6B6B' : '#FFD93D', true);
   ctx.fillStyle = 'rgba(255,255,255,.2)'; rrect(ctx, B.back.x, B.back.y, B.back.w, B.back.h, 8); ctx.fill();
   text('☰', B.back.x + B.back.w / 2, B.back.y + B.back.h / 2 + H * .014, H * .04, '#fff', true);
 }
@@ -634,7 +898,8 @@ function drawMenu() {
   }
   button(B.play, maxLevel > LEVELS ? 'Rejouer un niveau' : 'Jouer • Niveau ' + maxLevel, '#E53935');
   button(B.coll, 'Collection ' + countGifts() + '/10', '#1B8A4B');
-  button(B.sound, sound ? 'Son : oui' : 'Son : non', '#5B4B9E');
+  button(B.rec, 'Records', '#D98B00');
+  button(B.set, 'Réglages', '#5B4B9E');
   text('Créé par ' + AUTHOR, W / 2, H * .915, W * .04, 'rgba(255,255,255,.67)', false);
   text('Version ' + VERSION + ' (iPhone)', W / 2, H * .945, W * .034, 'rgba(255,255,255,.53)', false);
 }
@@ -667,10 +932,11 @@ function drawWin(dt) {
     label = 'Menu';
   } else {
     text('Bravo !', W / 2, cardTop + W * .19, W * .11, '#fff', true);
-    var par = Math.max(1, (n - (extraUsed ? 3 : 2)) * 3), stars = moves <= par ? 3 : (moves <= Math.floor(par * 1.7) ? 2 : 1);
+    var stars = moves <= par ? 3 : (moves <= Math.floor(par * 1.7) ? 2 : 1);
     for (var s = 0; s < 3; s++) drawStarOn(W / 2 + (s - 1) * W * .22, cardTop + W * .38, W * .085, s < stars);
     text('Niveau ' + level + ' terminé', W / 2, cardTop + W * .57, W * .052, '#fff', true);
-    text(moves + ' coups', W / 2, cardTop + W * .64, W * .045, '#FFD93D', false);
+    text(moves + ' coups  •  ' + fmtTime(lastTime), W / 2, cardTop + W * .64, W * .045, '#FFD93D', false);
+    if (newRecord) text('Nouveau record !', W / 2, cardTop + W * .705, W * .04, '#fff', true);
     label = level >= LEVELS ? 'Menu' : 'Niveau suivant';
   }
   button(B.next, label, '#E53935');
@@ -680,6 +946,71 @@ function drawWin(dt) {
     f.vy += 900 * (W / 1080) * 1.6 * dt; f.x += f.vx * dt; f.y += f.vy * dt;
     ctx.fillStyle = f.color; ctx.fillRect(f.x, f.y, W * .02, W * .02);
   }
+}
+function drawLost() {
+  ctx.fillStyle = 'rgba(0,0,0,.69)'; ctx.fillRect(0, 0, W, H);
+  var cardTop = H * .45 - W * .5;
+  ctx.fillStyle = lin(ctx, 0, cardTop, 0, cardTop + W, [[0, '#6B1B2A'], [1, '#2E0B14']]);
+  rrect(ctx, W * .08, cardTop, W * .84, W, W * .06); ctx.fill();
+  text('Temps écoulé !', W / 2, cardTop + W * .25, W * .09, '#fff', true);
+  text('Le chrono est arrivé à zéro.', W / 2, cardTop + W * .45, W * .05, 'rgba(255,255,255,.8)', false);
+  text('Retente, tu peux y arriver !', W / 2, cardTop + W * .54, W * .05, 'rgba(255,255,255,.8)', false);
+  button(B.next, 'Réessayer', '#E53935');
+}
+function backBtn() {
+  ctx.fillStyle = 'rgba(255,255,255,.2)'; rrect(ctx, B.back.x, B.back.y, B.back.w, B.back.h, 8); ctx.fill();
+  text('‹', B.back.x + B.back.w / 2, B.back.y + B.back.h / 2 + H * .013, H * .04, '#fff', true);
+}
+function drawSettings() {
+  backBtn();
+  text('Réglages', W / 2, H * .098, H * .036, '#fff', true);
+  text('Touche un bouton pour changer', W / 2, H * .13, H * .022, 'rgba(255,255,255,.8)', false);
+  text('Musique de Noël', W / 2, H * .255, H * .024, '#FFD93D', true);
+  text('Bruitages', W / 2, H * .385, H * .024, '#FFD93D', true);
+  button(B.music, MUSIC_NAMES[musicTheme], '#1B8A4B');
+  button(B.sfx, SFX_NAMES[sfxTheme], '#2D6CDF');
+  text('Progression', W / 2, H * .585, H * .024, '#FFD93D', true);
+  button(B.reset, 'Recommencer depuis le début', '#E53935');
+  text('Niveau atteint : ' + Math.min(maxLevel, LEVELS) + ' / ' + LEVELS, W / 2, H * .71, H * .021, 'rgba(255,255,255,.8)', false);
+  text('La collection et les records sont conservés.', W / 2, H * .74, H * .021, 'rgba(255,255,255,.8)', false);
+}
+function drawConfirm() {
+  ctx.fillStyle = 'rgba(0,0,0,.69)'; ctx.fillRect(0, 0, W, H);
+  var cardTop = H * .45 - W * .5;
+  ctx.fillStyle = lin(ctx, 0, cardTop, 0, cardTop + W, [[0, '#1B3A6B'], [1, '#0B1B3A']]);
+  rrect(ctx, W * .08, cardTop, W * .84, W, W * .06); ctx.fill();
+  text('Recommencer ?', W / 2, cardTop + W * .15, W * .07, '#fff', true);
+  text('Tu repars du niveau 1.', W / 2, cardTop + W * .27, W * .043, 'rgba(255,255,255,.8)', false);
+  text('Collection et records gardés.', W / 2, cardTop + W * .34, W * .043, 'rgba(255,255,255,.8)', false);
+  button(B.yes, 'Oui, recommencer', '#E53935');
+  button(B.no, 'Non, annuler', '#5B6CFF');
+}
+function drawRecords() {
+  backBtn();
+  text('Records', W / 2, H * .098, H * .036, '#fff', true);
+  var done = 0, stars = 0, k;
+  for (k = 1; k <= LEVELS; k++) { var o = recs[k]; if (o && o[0] > 0) done++; if (o) stars += o[2]; }
+  text('Niveau atteint : ' + Math.min(maxLevel, LEVELS) + ' / ' + LEVELS, W / 2, H * .155, H * .026, '#FFD93D', false);
+  text('Niveaux terminés : ' + done + '   •   Étoiles : ' + stars + ' / ' + (LEVELS * 3), W / 2, H * .19, H * .021, 'rgba(255,255,255,.8)', false);
+  var top = H * .225, rowH = H * .052;
+  ctx.fillStyle = 'rgba(0,0,0,.27)'; rrect(ctx, W * .05, top, W * .9, rowH * 11.1, W * .03); ctx.fill();
+  ctx.textAlign = 'left'; font(H * .02, true); ctx.fillStyle = '#FFD93D'; ctx.fillText('Niveau', W * .09, top + rowH * .7);
+  text('Temps', W * .46, top + rowH * .7, H * .02, '#FFD93D', true);
+  text('Coups', W * .68, top + rowH * .7, H * .02, '#FFD93D', true);
+  text('Étoiles', W * .85, top + rowH * .7, H * .02, '#FFD93D', true);
+  for (var r = 0; r < 10; r++) {
+    var lv = recPage * 10 + r + 1, y = top + rowH * (r + 1.05), rc = recs[lv], got = rc && rc[0] > 0;
+    if (r % 2 === 0) { ctx.fillStyle = 'rgba(255,255,255,.13)'; ctx.fillRect(W * .06, y, W * .88, rowH); }
+    var col = got ? '#fff' : 'rgba(255,255,255,.53)';
+    ctx.textAlign = 'left'; font(H * .024, true); ctx.fillStyle = col; ctx.fillText('' + lv, W * .09, y + rowH * .68);
+    text(got ? fmtTime(rc[0] / 1000) : '-', W * .46, y + rowH * .68, H * .024, col, false);
+    text(got ? '' + rc[1] : '-', W * .68, y + rowH * .68, H * .024, col, false);
+    if (got) { for (var s2 = 0; s2 < 3; s2++) drawStarOn(W * .85 + (s2 - 1) * W * .065, y + rowH * .52, W * .026, s2 < rc[2]); }
+    else text('-', W * .85, y + rowH * .68, H * .024, col, false);
+  }
+  button(B.prev, 'Précédent', '#5B6CFF', recPage > 0);
+  button(B.pg, 'Suivant', '#5B6CFF', recPage < 9);
+  text('Niveaux ' + (recPage * 10 + 1) + ' à ' + (recPage * 10 + 10), W / 2, H * .866, H * .019, 'rgba(255,255,255,.8)', false);
 }
 function drawCollection() {
   ctx.fillStyle = 'rgba(255,255,255,.2)'; rrect(ctx, B.back.x, B.back.y, B.back.w, B.back.h, 8); ctx.fill();
@@ -703,6 +1034,8 @@ function frame(now) {
   drawBackground();
   if (state === 'menu') drawMenu();
   else if (state === 'coll') drawCollection();
+  else if (state === 'set' || state === 'conf') { drawSettings(); if (state === 'conf') drawConfirm(); }
+  else if (state === 'rec') drawRecords();
   else {
     drawHud();
     for (var i = 0; i < n; i++) drawTube(i);
@@ -710,13 +1043,19 @@ function frame(now) {
     button(B.undo, 'Annuler', '#5B6CFF', history.length > 0);
     button(B.restart, 'Rejouer', '#8E54E9');
     button(B.extra, '+ Tube', '#22B573', !extraUsed);
+    if (state === 'play' && now >= introUntil) elapsed += dt;
+    if (state === 'play' && timed && now >= introUntil && !flies.length) {
+      timeLeft -= dt;
+      if (timeLeft <= 0) { timeLeft = 0; state = 'lost'; beep(4); }
+    }
     if (state === 'play' && !flies.length && solved()) {
-      state = 'won';
+      state = 'won'; saveRecord();
       if (level >= maxLevel) { maxLevel = Math.min(level + 1, LEVELS + 1); save('ct_level', maxLevel); }
       giftStage = (level % 10 === 0 && (gifts & (1 << (level / 10 - 1))) === 0) ? 1 : 0;
       burst(); beep(3);
     }
     if (state === 'won') drawWin(dt);
+    if (state === 'lost') drawLost();
   }
   requestAnimationFrame(frame);
 }
@@ -735,7 +1074,19 @@ if (location.hash === '#debug') {
       for (var i = 0; i < all.length; i++) { var tt = Math.floor(i / CAP); tubes[tt][cnt[tt]++] = all[i]; }
       flies = [];
     },
-    gifts: function (v) { gifts = v; }
+    gifts: function (v) { gifts = v; },
+    state: function (v) { state = v; },
+    audio: function () { return AC ? [AC.state, musicIdx, musicSeq ? musicSeq.length : 0, !!musicTimer] : null; },
+    test: function () {
+      var out = [], t0 = performance.now();
+      for (var lv = 1; lv <= LEVELS; lv++) {
+        var a = performance.now(); startLevel(lv);
+        var snap = []; for (var t = 0; t < n; t++) snap.push(tubes[t].slice(0, cnt[t]));
+        var ok = solvable(tubes.map(function (r, i) { var q = r.slice(0, cnt[i]); while (q.length < CAP) q.push(-1); return q; }), 400000);
+        out.push([lv, modeName, n, CAP, hiddenMode ? 1 : 0, timed ? 1 : 0, ok ? 1 : 0, Math.round(performance.now() - a)]);
+      }
+      return out;
+    }
   };
 }
 resize();
